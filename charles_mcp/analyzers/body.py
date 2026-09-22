@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 import base64
-import gzip
 import json
 import re
 from typing import Any
 from urllib.parse import parse_qs
 
+from charles_mcp.compression import decompress_payload, detect_frame_encoding, resolve_encoding
 from charles_mcp.schemas.traffic import BodyContent
 
 _TEXTUAL_MIME_HINTS = (
@@ -50,9 +50,11 @@ def normalize_body(
     ):
         mime_type = header_content_type
     charset = message.get("charset")
-    content_encoding = _first_non_empty(
+    declared_encoding = _first_non_empty(
         message.get("contentEncoding"),
         _header_value(header_map, "content-encoding"),
+        _header_value(header_map, "x-bd-content-encoding"),
+        _header_value(header_map, "x-content-encoding"),
     )
     size_bytes = _read_size(message)
 
@@ -60,7 +62,7 @@ def normalize_body(
         kind="none",
         mime_type=mime_type,
         charset=charset,
-        content_encoding=content_encoding,
+        content_encoding=declared_encoding,
         size_bytes=size_bytes,
     )
 
@@ -71,24 +73,49 @@ def normalize_body(
 
     text = str(raw_text)
     warnings: list[str] = []
+    payload: bytes | None = None
 
     if encoded:
-        decoded_text, decoded_warnings = _decode_encoded_body(
-            text,
-            mime_type=mime_type,
-            charset=charset,
-            content_encoding=content_encoding,
-        )
-        warnings.extend(decoded_warnings)
-        if decoded_text is not None:
-            text = decoded_text
+        try:
+            payload = base64.b64decode(text, validate=False)
             result.kind = "base64"
+        except Exception:
+            warnings.append("base64_decode_failed")
+            payload = None
 
-    if content_encoding and content_encoding.lower() == "gzip":
-        decompressed, gzip_warnings = _decode_gzip_text(text, charset=charset)
-        warnings.extend(gzip_warnings)
-        if decompressed is not None:
-            text = decompressed
+    if payload is None:
+        latin1_bytes = text.encode("latin1", errors="replace")
+        if detect_frame_encoding(latin1_bytes) or resolve_encoding(declared=declared_encoding):
+            payload = latin1_bytes
+
+    if payload is not None:
+        encoding = resolve_encoding(
+            declared=declared_encoding,
+            headers=header_map,
+            payload=payload,
+        )
+        payload, applied_encoding, warning = decompress_payload(payload, encoding)
+        if warning:
+            warnings.append(warning)
+        if applied_encoding:
+            result.content_encoding = applied_encoding
+        if detect_frame_encoding(payload):
+            warnings.append("compressed_payload_not_decoded")
+            result.decode_warnings.extend(warnings)
+            result.kind = "binary"
+            result.preview_text = "[binary body omitted]"
+            return result
+        if applied_encoding or encoded:
+            if applied_encoding or _is_textual(mime_type):
+                encoding_name = charset or "utf-8"
+                try:
+                    text = payload.decode(encoding_name, errors="replace")
+                except Exception:
+                    text = payload.decode("utf-8", errors="replace")
+                    warnings.append("body_decode_fallback_utf8")
+            else:
+                result.decode_warnings.extend(warnings)
+                return result
 
     result.decode_warnings.extend(warnings)
     lower_mime = (mime_type or "").lower()
@@ -164,47 +191,6 @@ def normalize_body(
     return result
 
 
-def _decode_encoded_body(
-    text: str,
-    *,
-    mime_type: str | None,
-    charset: str | None,
-    content_encoding: str | None,
-) -> tuple[str | None, list[str]]:
-    warnings: list[str] = []
-    try:
-        payload = base64.b64decode(text, validate=False)
-    except Exception:
-        return None, ["base64_decode_failed"]
-
-    if content_encoding and content_encoding.lower() == "gzip":
-        try:
-            payload = gzip.decompress(payload)
-        except Exception:
-            warnings.append("gzip_decompress_failed")
-
-    if not _is_textual(mime_type):
-        return None, warnings
-
-    encoding = charset or "utf-8"
-    try:
-        return payload.decode(encoding, errors="replace"), warnings
-    except Exception:
-        return payload.decode("utf-8", errors="replace"), warnings + ["body_decode_fallback_utf8"]
-
-
-def _decode_gzip_text(text: str, *, charset: str | None) -> tuple[str | None, list[str]]:
-    try:
-        payload = gzip.decompress(text.encode("latin1"))
-    except Exception:
-        return None, ["gzip_text_decode_failed"]
-
-    try:
-        return payload.decode(charset or "utf-8", errors="replace"), []
-    except Exception:
-        return payload.decode("utf-8", errors="replace"), ["body_decode_fallback_utf8"]
-
-
 def _read_size(message: dict[str, Any]) -> int | None:
     sizes = message.get("sizes")
     if isinstance(sizes, dict):
@@ -255,7 +241,9 @@ def _clip_text(text: str, *, max_chars: int) -> tuple[str, bool]:
     return text[:max_chars], True
 
 
-def _summarize_multipart(text: str, *, mime_type: str | None) -> tuple[list[dict[str, Any]], list[str]]:
+def _summarize_multipart(
+    text: str, *, mime_type: str | None
+) -> tuple[list[dict[str, Any]], list[str]]:
     boundary = _extract_boundary(mime_type)
     if not boundary:
         return [], ["multipart_boundary_missing"]

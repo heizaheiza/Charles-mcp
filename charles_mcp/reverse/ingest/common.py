@@ -10,6 +10,20 @@ def header_value(headers: dict[str, list[str]], name: str) -> str | None:
     return values[0] if values else None
 
 
+def resolve_content_encoding(
+    headers: dict[str, list[str]],
+    fallback: str | None = None,
+) -> str | None:
+    """Prefer Content-Encoding, then vendor wrappers such as x-bd-content-encoding."""
+    if fallback and fallback.strip() and fallback.strip().lower() != "identity":
+        return fallback
+    for name in ("content-encoding", "x-bd-content-encoding", "x-content-encoding"):
+        value = header_value(headers, name)
+        if value:
+            return value
+    return None
+
+
 def parse_cookie_header(values: list[str] | None) -> dict[str, str]:
     cookies: dict[str, str] = {}
     for value in values or []:
