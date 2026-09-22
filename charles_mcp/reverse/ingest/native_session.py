@@ -17,6 +17,7 @@ from charles_mcp.reverse.ingest.common import (
     parse_cookie_header,
     parse_set_cookie_headers,
     reason_phrase,
+    resolve_content_encoding,
 )
 from charles_mcp.reverse.models import (
     BodyBlob,
@@ -182,7 +183,10 @@ def _parse_archive_entry(
         headers=request_headers,
         cookies=parse_cookie_header(request_headers.get("cookie")),
         content_type=request_meta.get("mimeType") or header_value(request_headers, "content-type"),
-        content_encoding=request_meta.get("contentEncoding") or header_value(request_headers, "content-encoding"),
+        content_encoding=resolve_content_encoding(
+            request_headers,
+            fallback=request_meta.get("contentEncoding"),
+        ),
         body_blob_id=request_body.body_blob_id if request_body else None,
         raw_header_hash=hash_headers(request_headers),
         metadata={"archive_prefix": prefix},
@@ -195,7 +199,10 @@ def _parse_archive_entry(
         headers=response_headers,
         set_cookies=parse_set_cookie_headers(response_headers.get("set-cookie")),
         content_type=response_meta.get("mimeType") or header_value(response_headers, "content-type"),
-        content_encoding=response_meta.get("contentEncoding") or header_value(response_headers, "content-encoding"),
+        content_encoding=resolve_content_encoding(
+            response_headers,
+            fallback=response_meta.get("contentEncoding"),
+        ),
         body_blob_id=response_body.body_blob_id if response_body else None,
         redirect_location=header_value(response_headers, "location"),
         raw_header_hash=hash_headers(response_headers),

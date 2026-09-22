@@ -2,16 +2,18 @@
 
 from __future__ import annotations
 
-import gzip
 import json
 from pathlib import Path
 from typing import Any, cast
 from urllib.parse import parse_qs
 
-import brotli
-import zstandard
 from google.protobuf import descriptor_pb2, descriptor_pool, json_format, message_factory
 
+from charles_mcp.compression import (
+    decompress_payload,
+    detect_frame_encoding,
+    resolve_encoding,
+)
 from charles_mcp.reverse.models import ArtifactType, DecodedArtifact
 from charles_mcp.reverse.services.common import new_identifier
 from charles_mcp.reverse.storage import SQLiteStore
@@ -50,36 +52,36 @@ class DecodeService:
             body_blob.charset or "utf-8",
             errors="replace",
         )
-        content_encoding = (message.content_encoding or "").lower()
         content_type = (message.content_type or "").lower()
         warnings: list[str] = []
+        content_encoding = resolve_encoding(
+            declared=message.content_encoding,
+            headers=message.headers,
+            payload=raw_bytes,
+        )
 
-        payload = raw_bytes
-        if content_encoding == "gzip":
-            payload, warning = _try_decompress_gzip(payload)
-            if warning:
-                warnings.append(warning)
-        elif content_encoding == "br":
-            payload, warning = _try_decompress_brotli(payload)
-            if warning:
-                warnings.append(warning)
-        elif content_encoding == "zstd":
-            payload, warning = _try_decompress_zstd(payload)
-            if warning:
-                warnings.append(warning)
-        elif content_encoding not in {"", "identity"}:
-            warnings.append(f"unhandled_content_encoding:{content_encoding}")
+        payload, applied_encoding, warning = decompress_payload(raw_bytes, content_encoding)
+        if warning:
+            warnings.append(warning)
+        if applied_encoding:
+            content_encoding = applied_encoding
 
         artifact_type = ArtifactType.OPAQUE_BINARY
         structured_json: dict[str, Any] | list[Any] | None = None
         preview_text: str | None = None
+        still_compressed = bool(detect_frame_encoding(payload))
 
-        if "application/json" in content_type or _looks_like_json_bytes(payload):
+        if still_compressed:
+            warnings.append("compressed_payload_not_decoded")
+            preview_text = payload[:128].hex()
+        elif "application/json" in content_type or _looks_like_json_bytes(payload):
             decoded_text = payload.decode(body_blob.charset or "utf-8", errors="replace")
             try:
                 artifact_type = ArtifactType.JSON
                 structured_json = json.loads(decoded_text)
-                preview_text = json.dumps(structured_json, ensure_ascii=False, separators=(",", ":"))
+                preview_text = json.dumps(
+                    structured_json, ensure_ascii=False, separators=(",", ":")
+                )
             except (json.JSONDecodeError, UnicodeDecodeError):
                 warnings.append("json_decode_failed")
                 structured_json = None
@@ -92,7 +94,10 @@ class DecodeService:
                     preview_text = payload[:128].hex()
         elif "application/x-www-form-urlencoded" in content_type:
             artifact_type = ArtifactType.FORM
-            structured_json = parse_qs(payload.decode(body_blob.charset or "utf-8", errors="replace"), keep_blank_values=True)
+            structured_json = parse_qs(
+                payload.decode(body_blob.charset or "utf-8", errors="replace"),
+                keep_blank_values=True,
+            )
             preview_text = "&".join(
                 f"{key}={','.join(values)}" for key, values in sorted(structured_json.items())
             )
@@ -111,7 +116,9 @@ class DecodeService:
                     descriptor_path=descriptor_path,
                     message_type=message_type,
                 )
-                preview_text = json.dumps(structured_json, ensure_ascii=False, separators=(",", ":"))
+                preview_text = json.dumps(
+                    structured_json, ensure_ascii=False, separators=(",", ":")
+                )
         else:
             text = _try_decode_text(payload, body_blob.charset)
             if text is not None:
@@ -126,7 +133,7 @@ class DecodeService:
             body_blob_id=body_blob.body_blob_id,
             artifact_type=artifact_type,
             decoder_name="vnext.decode",
-            decoder_version="0.1",
+            decoder_version="0.2",
             descriptor_ref=descriptor_path,
             preview_text=_clip(preview_text, 2048) if preview_text else None,
             structured_json=structured_json,
@@ -186,25 +193,3 @@ def _decode_protobuf_payload(
 
 def _clip(value: str, limit: int) -> str:
     return value if len(value) <= limit else value[:limit]
-
-
-def _try_decompress_gzip(payload: bytes) -> tuple[bytes, str | None]:
-    try:
-        return gzip.decompress(payload), None
-    except Exception:
-        return payload, "gzip_header_present_but_payload_not_compressed"
-
-
-def _try_decompress_brotli(payload: bytes) -> tuple[bytes, str | None]:
-    try:
-        return brotli.decompress(payload), None
-    except Exception:
-        return payload, "brotli_header_present_but_payload_not_compressed"
-
-
-def _try_decompress_zstd(payload: bytes) -> tuple[bytes, str | None]:
-    try:
-        return zstandard.ZstdDecompressor().decompress(payload), None
-    except Exception:
-        return payload, "zstd_header_present_but_payload_not_compressed"
-

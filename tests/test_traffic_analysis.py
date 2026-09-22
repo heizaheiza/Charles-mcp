@@ -232,6 +232,70 @@ def test_traffic_normalizer_decodes_encoded_multipart_parts() -> None:
     assert len(entry.request.body.multipart_summary) == 2
 
 
+def test_traffic_normalizer_inflates_zstd_form_urlencoded_request() -> None:
+    import zstandard
+
+    plaintext = b"aweme_id=3764&type=1"
+    payload = zstandard.ZstdCompressor(write_content_size=False).compress(plaintext)
+    raw_entry = {
+        "status": "COMPLETE",
+        "method": "POST",
+        "scheme": "https",
+        "host": "api5-core-c-lf.amemv.com",
+        "path": "/aweme/v1/commit/item/digg/",
+        "query": None,
+        "times": {"start": "2026-09-22T10:00:00.000+08:00"},
+        "durations": {"total": 12},
+        "totalSize": 256,
+        "request": {
+            "mimeType": "application/x-www-form-urlencoded",
+            "charset": "utf-8",
+            "contentEncoding": None,
+            "sizes": {"body": len(payload)},
+            "header": {
+                "firstLine": "POST /aweme/v1/commit/item/digg/ HTTP/1.1",
+                "headers": [
+                    {
+                        "name": "Content-Type",
+                        "value": "application/x-www-form-urlencoded",
+                    },
+                    {"name": "x-bd-content-encoding", "value": "zstd"},
+                ],
+            },
+            "body": {
+                "encoded": True,
+                "text": base64.b64encode(payload).decode("ascii"),
+            },
+        },
+        "response": {
+            "status": 200,
+            "mimeType": "application/json",
+            "charset": "utf-8",
+            "contentEncoding": None,
+            "sizes": {"body": 16},
+            "header": {
+                "firstLine": "HTTP/1.1 200 OK",
+                "headers": [{"name": "Content-Type", "value": "application/json"}],
+            },
+            "body": {"text": '{"status_code":0}'},
+        },
+    }
+
+    entry = TrafficNormalizer(Config()).normalize_entry(
+        raw_entry,
+        capture_source="live",
+        include_full_body=True,
+        max_preview_chars=120,
+        max_headers_per_side=8,
+    )
+
+    assert entry.request.body.kind == "form"
+    assert entry.request.body.parsed_form == {"aweme_id": ["3764"], "type": ["1"]}
+    assert "aweme_id=3764" in (entry.request.body.preview_text or "")
+    assert entry.request.body.content_encoding == "zstd"
+    assert "compressed_payload_not_decoded" not in entry.request.body.decode_warnings
+
+
 def test_traffic_normalizer_uses_header_boundary_when_mimetype_is_generic() -> None:
     normalizer = TrafficNormalizer(Config())
     raw_entry = _multipart_entry()

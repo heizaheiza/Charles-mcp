@@ -16,6 +16,7 @@ from charles_mcp.reverse.ingest.common import (
     parse_cookie_header,
     parse_set_cookie_headers,
     reason_phrase,
+    resolve_content_encoding,
 )
 from charles_mcp.reverse.models import (
     BodyBlob,
@@ -167,7 +168,7 @@ def _parse_transaction(
         headers=request_headers,
         cookies=parse_cookie_header(request_headers.get("cookie")),
         content_type=header_value(request_headers, "content-type"),
-        content_encoding=header_value(request_headers, "content-encoding"),
+        content_encoding=resolve_content_encoding(request_headers),
         body_blob_id=request_body.body_blob_id if request_body.byte_length or request_body.raw_text else None,
         raw_header_hash=hash_headers(request_headers),
         metadata={
@@ -183,7 +184,7 @@ def _parse_transaction(
         headers=response_headers,
         set_cookies=parse_set_cookie_headers(response_headers.get("set-cookie")),
         content_type=response_el.attrib.get("mime-type") or header_value(response_headers, "content-type"),
-        content_encoding=header_value(response_headers, "content-encoding"),
+        content_encoding=resolve_content_encoding(response_headers),
         body_blob_id=response_body.body_blob_id if response_body.byte_length or response_body.raw_text else None,
         redirect_location=header_value(response_headers, "location"),
         raw_header_hash=hash_headers(response_headers),
