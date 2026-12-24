@@ -223,7 +223,7 @@ requires-dist = [
     { name = "defusedxml", specifier = ">=0.7.1" },
     { name = "httpx", specifier = ">=0.27.0" },
     { name = "jmespath", specifier = ">=1.0.1" },
-    { name = "mcp", specifier = ">=1.25.0" },
+    { name = "mcp", specifier = ">=1.25.0,<2" },
     { name = "mypy", marker = "extra == 'dev'", specifier = ">=1.0.0" },
     { name = "protobuf", specifier = ">=5.0.0" },
     { name = "pydantic", specifier = ">=2.12.0" },
