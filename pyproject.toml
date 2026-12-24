@@ -24,7 +24,7 @@ classifiers = [
     "Topic :: Software Development :: Debuggers",
 ]
 dependencies = [
-    "mcp>=1.25.0",
+    "mcp>=1.25.0,<2",
     "httpx>=0.27.0",
     "pydantic>=2.12.0",
     "jmespath>=1.0.1",
